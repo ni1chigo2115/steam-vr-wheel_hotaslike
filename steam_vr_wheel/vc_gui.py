@@ -27,6 +27,27 @@ VC コンソール (vc_gui.py): PC の画面に出す設定とログの窓。別
                 そのほかの割り当ての一覧 (input / command / args)。
   5. パネル     "panels" (left_game / right_game) の木と項目のフォームと丸い見本 (左右 2 つ並べる)。警告の一覧は変えるたびに作り直す。
 
+■ 0.1.16 の足したもの (_joystick.py v0.1.61 の形に合わせた)
+  - 起動時の設定 (_joystick.py の STARTUP_SETTINGS): HUD の見出しに 板の距離・MNVR / BRAKE の表示名・遠さ・部品の密度と大きさ など、
+    新しい見出し「実験・デバッグ (次の起動から)」に exp.* (JOY_LEGACY_SCALING / HUD_OPACITY / HUD_RENDER_SCALE など)。
+    どれもコクピットを次に起動したときから効く。文字の設定は 'text' の種類 (大文字にする)。
+  - プロファイルのタブに「HUD の上下」(hud.position の EYE / LOW の上下 [m]) とリセット。その場でコクピットへ送る。
+  - パネルの項目の HUD の印は MNVR / BRAKE と大文字で出す (コクピットはどちらでも受ける)。
+
+■ 0.1.15 の足したもの (_joystick.py v0.1.61 の形に合わせた)
+  - プロファイルのタブに「HUD の通知の段」(settings の hud.indicators): 右の列の CRUISE の下に出す項目 (GEAR / FLARE /
+    AUTO PILOT など) を自分で並べる。名前・見張る vJoy のボタン・出し方 (pulse / toggle)・残す秒数。足す / 直す / 消す / 上へ / 下へ。
+    変えたらコクピットへその場で送る (保存は保存ボタン)。
+  - パネルの項目の「HUD の印 (hud)」で、mnvr / brake のほかに通知の段の名前も選べる。
+  - ラベルの文字の検査で、改行 (文字の \n) を「HUD の文字で出せない字」と言わない。
+
+■ 0.1.14 の足したもの (_joystick.py v0.1.61 の形に合わせた)
+  - 設定: panel.width_m (パネルの幅) / panel.text_scale (パネルの文字の倍率)。
+  - パネルの見本で、項目名の改行 (本当の改行か、文字の \n。3 行まで) をコクピットと同じように描く。
+  - 設定: panel.select_mark (選んだ項目の印: 扇形 / 矢印 / 両方) / panel.arrow_scale (矢印の長さ) / panel.inner_ring (中心の円) / panel.stick_dot (スティックの位置の点) / panel.aspect (横長の割合)。
+  - プロファイルのタブで、値が変わっていない行の変更は送らない (読み込みのときの wx のイベントが後から届くと、コクピットへ同じ値が
+    何本も返って重くなっていた。#159)。
+
 ■ 0.1.13 の足したもの (_joystick.py v0.1.60 の形に合わせた)
   - 設定: hud.window_scale / hud.window_width_scale (覗く窓の大きさ。全体と横幅。コクピットではその場で変わる)。
 
@@ -116,7 +137,7 @@ import time
 
 import wx
 
-VC_GUI_VERSION = '0.1.13'
+VC_GUI_VERSION = '0.1.16'
 
 PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_PATH = os.path.join(PACKAGE_DIR, 'media', 'vc_log.txt')
@@ -178,7 +199,46 @@ def key_args_names(args):
         return [str(args['key'])]
     return []
 CRUISE_ACTIONS = ['toggle', 'on', 'off', 'center']
-HUD_MARKS = ['mnvr', 'brake']
+HUD_MARKS = ['MNVR', 'BRAKE']           # 0.1.16: 大文字で書く (コクピットは小文字でも受ける)
+IND_KEY = 'hud.indicators'              # 0.1.15: 自分で決める通知の段 (_joystick.py の hud_indicator_defs)
+IND_MODES = ['pulse', 'toggle']         # pulse = 押している間 + 秒数 / toggle = 押すたびに出す・消す
+IND_MODE_TEXT = ['pulse (押している間 + 秒数)', 'toggle (押すたびに出す / 消す)']
+IND_SLOTS = 4                           # _joystick.py の HUD_IND_SLOTS (これより多い分は HUD に出ない)
+IND_SEC_DEFAULT = 2.0                   # _joystick.py の HUD_IND_SEC
+_CHECK_HUD_MARKS = list(HUD_MARKS)      # validate_panels が今のプロファイルで作り直す (通知の段の名前を足す)
+
+
+def indicator_list(data):
+    """0.1.15: settings の hud.indicators (一覧でなければ空)。"""
+    st = data.get('settings') if isinstance(data, dict) else None
+    raw = st.get(IND_KEY) if isinstance(st, dict) else None
+    return [d for d in raw if isinstance(d, dict)] if isinstance(raw, list) else []
+
+
+def indicator_keys(data):
+    """0.1.15: パネルの項目の hud に書ける通知の段の名前 (id があれば id、無ければ label。大文字)。"""
+    out = []
+    for d in indicator_list(data):
+        k = str(d.get('id') or d.get('label') or '').strip().upper()
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
+def hud_mark_options(data):
+    """0.1.15: 項目の hud の選び (mnvr / brake + 通知の段の名前)。"""
+    return list(HUD_MARKS) + indicator_keys(data)
+
+
+def indicator_text(d):
+    """0.1.15: 一覧の 1 行の説明。"""
+    btns = d.get('buttons')
+    if isinstance(btns, int):
+        btns = [btns]
+    btn = ', '.join(str(b) for b in btns) if isinstance(btns, list) and btns else '-'
+    mode = d.get('mode', 'pulse')
+    sec = '' if mode == 'toggle' else '{}s'.format(d.get('sec', IND_SEC_DEFAULT))
+    return btn, mode, sec
 VJOY_AXES = ['HID_USAGE_X', 'HID_USAGE_Y', 'HID_USAGE_Z', 'HID_USAGE_RX',
              'HID_USAGE_RY', 'HID_USAGE_RZ', 'HID_USAGE_SL0', 'HID_USAGE_SL1']
 
@@ -455,6 +515,10 @@ SETTING_SPECS = [
           'HUD の中心から左右のパネルの中心までの横の距離 [m] (0〜0.5)。', lo=0.0, hi=0.5, step=0.005),
     _spec('panel.below_gap_m', 'パネル: HUD からの下がり (m)', 'float', 0.02,
           'HUD の窓の下の端とパネルの上の端の間 [m] (-0.3〜0.5。マイナスで HUD に重なる)。', lo=-0.3, hi=0.5, step=0.005),
+    _spec('panel.width_m', 'パネル: 幅 (m)', 'float', 0.16,
+          '左右のパネルの幅 [m] (0.05〜0.5)。テクスチャの大きさは変えずに、オーバーレイを大きくする。', lo=0.05, hi=0.5, step=0.01),
+    _spec('panel.text_scale', 'パネル: 文字の大きさ', 'float', 1.0,
+          '項目と階層の文字の倍率 (0.5〜2.0)。扇形に入らないときは自動で縮む。', lo=0.5, hi=2.0, step=0.05),
     _spec('hud.window_scale', 'HUD: 覗く窓の大きさ (全体)', 'float', 1.0,
           'FAR / FAKEFAR で HUD を切り取る覗く窓の大きさの倍率 (0.3〜1.5)。1.0 = 0.438 x 0.391 m (0.55 m 先)。'
           '板・部品の角度・倍率は変わらない。機種に合わせて小さくする用。', lo=0.3, hi=1.5, step=0.02),
@@ -475,6 +539,16 @@ SETTING_SPECS = [
           '倒しきってから、この秒数 (0.05〜1) 以内に戻すと実行する。', lo=0.05, hi=1.0, step=0.01),
     _spec('panel.select_shape', 'パネル: 選んだ扇形の辺', 'choice', 'straight',
           'straight = 外側と内側の辺を直線にする (既定)。arc = 円弧 (0.1.52 まで)。', choices=['straight', 'arc']),
+    _spec('panel.select_mark', 'パネル: 選んだ項目の印', 'choice', 'both',
+          'sector = 扇形の塗りだけ (0.1.60 まで)。arrow = 中心から項目へ向く矢印だけ。both = 両方 (既定)。', choices=['sector', 'arrow', 'both']),
+    _spec('panel.inner_ring', 'パネル: 中心の円', 'bool', True,
+          '中心の円の線を描く (既定 true)。'),
+    _spec('panel.stick_dot', 'パネル: スティックの位置の点', 'bool', True,
+          'パネルの中心に、スティックの位置を表す点 (◎) を出す (既定 true)。'),
+    _spec('panel.aspect', 'パネル: 横長の割合', 'float', 1.15,
+          '横 / 縦 (1.0〜2.0、既定 1.15)。項目の間隔と背景だけを横に広げる (文字と中心の円は伸ばさない)。幅は panel.width_m x この値。', lo=1.0, hi=2.0, step=0.05),
+    _spec('panel.arrow_scale', 'パネル: 矢印の長さ', 'float', 1.0,
+          '矢印の長さの倍率 (0.2〜2.0)。1.0 = 中心から項目の文字の手前まで。', lo=0.2, hi=2.0, step=0.05),
     _spec('panel.tilt_exec', 'パネル: 右の倒し実行の方式', 'choice', 'centre',
           'centre = 中央から倒した瞬間に実行 (今まで通り)。threshold = 倒し量が「実行の閾値」を越えた瞬間に実行し、'
           '「再装填の幅」だけ戻すと、また実行できる (中央まで戻さなくてよい)。', choices=['centre', 'threshold']),
@@ -493,6 +567,49 @@ SETTING_SPECS = [
           'パネルのラベルの横に、割り当てたボタンのパッドの印を自動で出す位置。off = 出さない。', choices=GLYPH_SIDES),
     _spec('panel.glyph_map', 'パネル: ボタン番号と印の対応', 'glyphmap', GLYPH_MAP_DEFAULT,
           '{"vJoy のボタン番号": "印の名前"} の形。印の名前は ' + ' '.join(GLYPH_NAMES) + ' のどれか。書くと既定の表の代わりになる。'),
+    # 0.1.16: 起動時の設定 (_joystick.py の STARTUP_SETTINGS)。次の起動から効く
+    _spec('hud.board_dist_m', 'HUD: 板の距離 [m] (次の起動から)', 'float', 0.55,
+          '目から板 (HUD の部品を並べる面) までの距離 (0.3〜2.0)。部品の角度と、板・覗く窓の見える大きさは保つ (部品の文字は遠いほど小さく見える。'
+          'HUD: 部品の大きさで合わせる)。', lo=0.3, hi=2.0, step=0.01),
+    _spec('hud.mnvr_text', 'HUD: MNVR の表示名 (次の起動から)', 'text', 'MNVR',
+          'MNVR の印の文字 (英大文字・数字・空白 / . - +)。ゲームに合わせて SNAP などに。'),
+    _spec('hud.brake_text', 'HUD: BRAKE の表示名 (次の起動から)', 'text', 'BRAKE', 'BRAKE の印の文字。'),
+    _spec('hud.mnvr_hold_sec', 'HUD: MNVR を残す秒数 (次の起動から)', 'float', 1.5, 'ボタンを離してから MNVR の印を残す秒数。', lo=0.0, hi=10.0, step=0.1),
+    _spec('hud.brake_hold_sec', 'HUD: BRAKE を残す秒数 (次の起動から)', 'float', 0.3, 'ブレーキが 0 に戻ってから BRAKE の印を残す秒数。', lo=0.0, hi=10.0, step=0.1),
+    _spec('hud.depth_distance_m', 'HUD: 遠さ [m] (次の起動から)', 'float', 20.0,
+          'FAR / FAKEFAR で HUD を見せる遠さ (板の面から奥へ)。0 = 板に貼り付き。', lo=0.0, hi=200.0, step=1.0),
+    _spec('hud.fakefar_dist_m', 'HUD: FAKEFAR の置き場所 [m] (次の起動から)', 'float', 0.56,
+          'FAKEFAR のオーバーレイを板から何 m 奥に置くか。ほかのオーバーレイに隠れない範囲で大きいほど揺れが減る。', lo=0.0, hi=5.0, step=0.01),
+    _spec('hud.far_window_clip', 'HUD: FAR で窓の形に切り抜く (次の起動から)', 'bool', True, 'true = SACC のようにガラスの形で切り抜く。'),
+    _spec('hud.part_angle_scale', 'HUD: 部品の密度 (次の起動から)', 'float', 0.7,
+          '配置表の角度に掛ける倍率。小さいほど部品が十字線の方へ寄る (大きさは変えない)。', lo=0.3, hi=1.5, step=0.01),
+    _spec('hud.scale', 'HUD: 部品の大きさ (次の起動から)', 'float', 0.85, 'HUD の部品の大きさの倍率 (位置の角度は変えない)。', lo=0.4, hi=1.5, step=0.01),
+    _spec('hud.row_bg_alpha', 'HUD: 通知の段の背景の濃さ (次の起動から)', 'float', 0.35, '文字の下の黒い薄板の濃さ (0 = 無し)。', lo=0.0, hi=1.0, step=0.05),
+    _spec('hud.clock', 'HUD: 時計を出す (次の起動から)', 'bool', True, '左の時計の段。'),
+    _spec('hud.clock_tenths', 'HUD: 時計に 0.1 秒の桁 (次の起動から)', 'bool', True, '動画と見比べる用。false にすると描き直しが減る。'),
+    _spec('hud.version_show', 'HUD: 版の表記を出す (次の起動から)', 'bool', True, '右上の版の表記。'),
+    _spec('hud.splash_sec', 'HUD: 起動時の表示の秒数 (次の起動から)', 'float', 5.0, '起動時に真ん中に出すシステム名の秒数 (0 = 出さない)。', lo=0.0, hi=30.0, step=0.5),
+    _spec('hud.log', 'HUD: デバッグログを出す (次の起動から)', 'bool', True, 'HUD の左上のログ。'),
+    _spec('hud.ind_sec', 'HUD: 通知の段を残す秒数 (次の起動から)', 'float', 2.0, '通知の段 (pulse) を、ボタンを離してから残す秒数の既定 (段ごとの秒数が優先)。', lo=0.0, hi=60.0, step=0.5),
+    _spec('hud.bank_scale', 'HUD: バンク角の目盛り (次の起動から)', 'bool', True, 'クロスヘアの下の弧の目盛り (SACC と同じ。指す印は出さない)。'),
+    _spec('hud.debug_crosshair', 'HUD: 基準の十字線 (次の起動から)', 'bool', True, 'FAKEFAR / FAR で基準の目の真正面に出す十字線 (U キーでも切り替え)。'),
+    _spec('exp.cruise', 'クルーズを使う (CRUISE_MODE_ENABLED)', 'bool', True, 'false = パネルの CRUISE の項目を実行しても何もしない。'),
+    _spec('exp.panel_press_sec', 'パネル: ボタンを押している時間 (PANEL_PRESS_SEC)', 'float', 0.10, 'パネルの項目でボタンを出すときの押す時間 [秒]。', lo=0.02, hi=1.0, step=0.01),
+    _spec('exp.config_gesture_sec', 'コンフィグに入る長さ (CONFIG_GESTURE_SEC)', 'float', 1.5, '両スティックを上に保つ時間 [秒]。', lo=0.5, hi=5.0, step=0.1),
+    _spec('exp.joy_legacy_scaling', '操縦桿: 旧い計算 (JOY_LEGACY_SCALING)', 'bool', False,
+          'true = 角度 x sin(θ/2) の旧い計算に戻す (新旧の比較用。第三の入力の検討のために残す)。'),
+    _spec('exp.joy_align_to_grab_heading', '操縦桿: つかんだ向きに軸をそろえる (JOY_ALIGN_TO_GRAB_HEADING)', 'bool', True,
+          'true = つかんだ瞬間のコントローラーの向きに軸をそろえる (プレイエリアの向きに依存しない)。'),
+    _spec('exp.hud_opacity', 'HUD: 不透明度 (HUD_OPACITY)', 'float', 0.85, '線・文字・記号の不透明度 (0.8〜1.0 が目安)。', lo=0.1, hi=1.0, step=0.05),
+    _spec('exp.hud_softness', 'HUD: やわらかさ (HUD_SOFTNESS)', 'float', 0.15, '縮小したときのやわらかさ。0 = くっきり。', lo=0.0, hi=1.0, step=0.05),
+    _spec('exp.hud_render_scale', 'HUD: 内部の絵の細かさ (HUD_RENDER_SCALE)', 'float', 1.5,
+          '1.0 = 以前と同じ、2.0 = 縦横 2 倍 (なめらかだが描き直しが重くなる)。', lo=0.5, hi=3.0, step=0.1),
+    _spec('exp.hud_glow_strength', 'HUD: にじむ光の濃さ (HUD_GLOW_STRENGTH)', 'float', 0.35, '文字と線のまわりの光。', lo=0.0, hi=1.0, step=0.05),
+    _spec('exp.hud_font_test', 'HUD: フォント確認の段 (HUD_FONT_TEST)', 'bool', True,
+          'デバッグの段にボタン記号の確認を足す (そろそろ要らない。false で段が減る)。'),
+    _spec('exp.throttle_limiter', 'スロットル: リミッター (THROTTLE_ACCELERATOR_LIMITTER)', 'bool', True, 'スロットルを一度止める高さを使う。'),
+    _spec('exp.throttle_limit_ratio', 'スロットル: リミッターの高さ (THROTTLE_ACCEL_LIMIT_RATIO)', 'float', 0.8, '止める高さの割合。', lo=0.1, hi=1.0, step=0.01),
+    _spec('exp.panel_hide_right_in_pov', 'パネル: 十字キーモードで右パネルを隠す', 'bool', False, 'true = 十字キーモードの間、右パネルを隠す。'),
     _spec('debug.keys', 'コンソールのキー', 'bool', False,
           'コンソールのキー (ショートカット) を使う。false = キーを押しても何もしない (誤爆を防ぐ)。'),
 ]
@@ -508,6 +625,7 @@ SETTING_GROUPS = [
     ('十字キーとパネル', ['dpad.', 'panel.', 'config.']),
     ('HUD', ['hud.']),
     ('デバッグ', ['debug.']),
+    ('実験・デバッグ (次の起動から)', ['exp.']),     # 0.1.16
 ]
 
 
@@ -691,6 +809,7 @@ def split_label_tokens(text):
 
 def label_plain_chars(text):
     """HUD の文字の検査に回す字 (知っている印は取り除く)。"""
+    text = str(text).replace('\\n', '').replace('\\N', '').replace('\n', '')   # 0.1.15: 改行 (本当の改行か文字の \n) は検査しない
     return ''.join(v for k, v in split_label_tokens(text) if k != 'g')
 
 
@@ -745,6 +864,20 @@ def trim_parts(parts, maxlen):
     """見本の字数に収める (印は 2 字ぶん)。収まらなければ最後を '..' にする。字だけなら昔の見本と同じ切り方。"""
     total = sum(2 if k == 'g' else len(v) for k, v in parts)
     if total <= maxlen:
+        return parts
+    lens, cur = [], 0                                   # 0.1.14: 改行があれば、いちばん長い行で比べる
+    for k, v in parts:
+        if k == 'g':
+            cur += 2
+            continue
+        segs = v.replace('\\n', '\n').replace('\\N', '\n').split('\n')
+        for j, seg in enumerate(segs):
+            if j > 0:
+                lens.append(cur)
+                cur = 0
+            cur += len(seg)
+    lens.append(cur)
+    if len(lens) > 1 and max(lens) <= maxlen:
         return parts
     out = []
     left = maxlen - 1
@@ -1418,8 +1551,9 @@ def _check_item(where, row, is_left, out):
     for k in ('hold', 'block_a', 'latch'):
         if k in row and not isinstance(row[k], bool):
             out.append(('warn', where, '{} は true / false です ({!r})'.format(k, row[k])))
-    if 'hud' in row and row['hud'] not in HUD_MARKS:
-        out.append(('warn', where, "hud は 'mnvr' か 'brake' です ({!r})".format(row['hud'])))
+    if 'hud' in row and str(row['hud']).strip().upper() not in _CHECK_HUD_MARKS:
+        out.append(('warn', where, "hud は MNVR か BRAKE か、通知の段の名前 ({}) です ({!r})".format(
+            ' / '.join(_CHECK_HUD_MARKS[len(HUD_MARKS):]) or 'プロファイルの hud.indicators', row['hud'])))
     cmd = row.get('command')
     args = row.get('args')
     if args is not None and not isinstance(args, dict):
@@ -1503,9 +1637,13 @@ def _check_table(side_label, fname, table, root, is_left, out):
 
 def validate_panels(data):
     """プロファイルの panels を調べて [(重さ, 場所, 文)] を返す。重さ = 'error' / 'warn' / 'info'。"""
+    global _CHECK_HUD_MARKS
     out = []
     if not isinstance(data, dict):
         return [('error', '全体', 'プロファイルの外側が { } の形ではありません')]
+    _CHECK_HUD_MARKS = hud_mark_options(data)          # 0.1.15: 通知の段の名前も hud に書ける
+    if len(indicator_list(data)) > IND_SLOTS:
+        out.append(('warn', IND_KEY, '通知の段は {} 個まで HUD に出ます ({} 個目からは出ません)'.format(IND_SLOTS, IND_SLOTS + 1)))
     panels = data.get('panels')
     if panels is None:
         return [('info', 'panels', 'panels がありません (パネル無しで動きます)')]
@@ -1768,7 +1906,7 @@ class ParamRow(wx.Panel):
         elif kind == 'int':
             self.ctrl.Bind(wx.EVT_SPINCTRL, self._on_event)
             self.ctrl.Bind(wx.EVT_TEXT, self._on_event)
-        elif kind in ('intlist4_or_null', 'glyphmap'):
+        elif kind in ('intlist4_or_null', 'glyphmap', 'text'):
             self.ctrl.Bind(wx.EVT_TEXT, self._on_event)
         else:
             self.ctrl.Bind(wx.EVT_SPINCTRLDOUBLE, self._on_event)
@@ -1784,6 +1922,8 @@ class ParamRow(wx.Panel):
             return wx.TextCtrl(self, size=(560, -1))
         if kind == 'choice':
             return wx.Choice(self, choices=list(spec['choices']))
+        if kind == 'text':                                   # 0.1.16: HUD に出す文字 (大文字にする)
+            return wx.TextCtrl(self, size=(200, -1))
         if kind == 'bool':
             return wx.CheckBox(self, label='true')
         if kind == 'int':
@@ -1799,6 +1939,9 @@ class ParamRow(wx.Panel):
             return self.ctrl.GetString(i) if i != wx.NOT_FOUND else self.spec['default']
         if kind == 'bool':
             return bool(self.ctrl.GetValue())
+        if kind == 'text':
+            v = self.ctrl.GetValue().strip().upper()
+            return v if v and all(c in LABEL_OK_CHARS for c in v) else self.spec['default']
         if kind == 'int':
             return int(self.ctrl.GetValue())
         if kind == 'intlist4_or_null':
@@ -1828,6 +1971,10 @@ class ParamRow(wx.Panel):
             if not isinstance(v, bool):
                 raise ValueError(v)
             self.ctrl.SetValue(v)
+        elif kind == 'text':
+            if not isinstance(v, str):
+                raise ValueError(v)
+            self.ctrl.ChangeValue(v)
         elif kind == 'int':
             if not _is_int(v):
                 raise ValueError(v)
@@ -2241,6 +2388,43 @@ class SettingsTab(wx.Panel):
             self.rows.append(row)
             v.Add(row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
             v.Add(wx.StaticLine(sc), 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8)
+        # 0.1.16: HUD の上下 (hud.position の adjust)。基本は 窓の中心 → 板の中心 の軸。軸を上下に動かす (RECENTER は使わない)
+        v.Add(_bold(wx.StaticText(sc, label='■ HUD の上下 (hud.position)')), 0, wx.LEFT | wx.TOP | wx.BOTTOM, 8)
+        v.Add(_gray(wx.StaticText(sc, label='HUD の軸 (基準の目 → 窓の中心 → 板の中心) を上下に動かします。+ で上。コクピットの POSITION ▸ HUD ▸ HUD UP / DOWN と同じ値です。\n'
+                                            '頭に合わせる RECENTER は使いません (手で合わせる)。変えるとコクピットへその場で送ります (保存は保存ボタン)。')), 0, wx.LEFT | wx.BOTTOM, 8)
+        ph = wx.BoxSizer(wx.HORIZONTAL)
+        ph.Add(wx.StaticText(sc, label='中心:'), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.pos_center = wx.Choice(sc, choices=['eye (目の高さ)', 'low (下げる)'])
+        ph.Add(self.pos_center, 0, wx.RIGHT, 12)
+        ph.Add(wx.StaticText(sc, label='上下 [m]:'), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.pos_up = wx.SpinCtrlDouble(sc, min=-0.3, max=0.3, initial=0.0, inc=0.001, size=(120, -1))
+        self.pos_up.SetDigits(3)
+        ph.Add(self.pos_up, 0, wx.RIGHT, 12)
+        self.pos_reset = wx.Button(sc, label='リセット (0 に戻す)')
+        ph.Add(self.pos_reset, 0)
+        v.Add(ph, 0, wx.LEFT | wx.BOTTOM, 8)
+        self.pos_loading = False
+        self.pos_center.Bind(wx.EVT_CHOICE, lambda e: self.on_pos(False))
+        self.pos_up.Bind(wx.EVT_SPINCTRLDOUBLE, lambda e: self.on_pos(False))
+        self.pos_reset.Bind(wx.EVT_BUTTON, lambda e: self.on_pos(True))
+        # 0.1.15: HUD の通知の段 (hud.indicators)
+        v.Add(_bold(wx.StaticText(sc, label='■ HUD の通知の段 (hud.indicators)')), 0, wx.LEFT | wx.TOP | wx.BOTTOM, 8)
+        v.Add(_gray(wx.StaticText(sc, label='右の列の CRUISE の下に、上から並べた順に出します (緑の枠つき。{} 個まで。デバッグの段はその下)。\n'
+                                            '見張る vJoy のボタンが出たら光ります (パネルでもパッドでも)。パネルの項目の「HUD の印」に名前を選んでも光ります。\n'
+                                            'ゲームの状態は読めないので、操作をしたという印です。'.format(IND_SLOTS))), 0, wx.LEFT | wx.BOTTOM, 8)
+        self.ind_lst = wx.ListCtrl(sc, style=wx.LC_REPORT | wx.LC_SINGLE_SEL, size=(-1, 150))
+        for i, (t, w) in enumerate((('段', 50), ('名前 (label)', 200), ('vJoy ボタン', 140), ('出し方', 90), ('残す秒数', 90), ('id', 120))):
+            self.ind_lst.InsertColumn(i, t, width=w)
+        v.Add(self.ind_lst, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        ih = wx.BoxSizer(wx.HORIZONTAL)
+        self.ind_btns = {}
+        for key, label in (('add', '足す…'), ('edit', '直す…'), ('del', '消す'), ('up', '上へ'), ('down', '下へ')):
+            b = wx.Button(sc, label=label)
+            b.Bind(wx.EVT_BUTTON, lambda e, k=key: self.on_ind(k))
+            ih.Add(b, 0, wx.RIGHT, 6)
+            self.ind_btns[key] = b
+        v.Add(ih, 0, wx.ALL, 8)
+        self.ind_lst.Bind(wx.EVT_LIST_ITEM_ACTIVATED, lambda e: self.on_ind('edit'))
         v.Add(_bold(wx.StaticText(sc, label='その他の設定 (読むだけ。そのまま保存されます)')), 0, wx.ALL, 8)
         self.extra = wx.TextCtrl(sc, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_DONTWRAP, size=(-1, 120))
         v.Add(self.extra, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
@@ -2284,13 +2468,122 @@ class SettingsTab(wx.Panel):
         extra_lines = []
         if settings:
             for k in settings:
-                if k not in SETTING_KEYS:
+                if k not in SETTING_KEYS and k not in (IND_KEY, 'hud.position'):   # 0.1.15 / 0.1.16: 上の一覧と HUD の上下で
                     extra_lines.append('{} = {}'.format(k, json.dumps(settings[k], ensure_ascii=False)))
         if not usable:
             extra_lines.append('settings が { } の形ではないので、ここでは編集できません')
         self.extra.SetValue('\n'.join(extra_lines) if extra_lines else '(なし)')
+        self._ind_fill()
+        self._pos_fill()
+        for b in self.ind_btns.values():
+            b.Enable(usable)
         self.sc.Layout()
         self.sc.FitInside()
+
+    def _pos_state(self):
+        """0.1.16: settings の hud.position (無ければ既定の形)。"""
+        st = (self.model.settings() or {}).get('hud.position')
+        st = dict(st) if isinstance(st, dict) else {}
+        adj = st.get('adjust') if isinstance(st.get('adjust'), dict) else {}
+        adj = dict((k, list(adj[k]) if isinstance(adj.get(k), list) and len(adj[k]) == 2 else [0.0, 0.0]) for k in ('low', 'eye'))
+        st['adjust'] = adj
+        if st.get('center') not in ('eye', 'low'):
+            st['center'] = 'eye'
+        return st
+
+    def _pos_fill(self):
+        self.pos_loading = True
+        try:
+            st = self._pos_state()
+            self.pos_center.SetSelection(0 if st['center'] == 'eye' else 1)
+            try:
+                self.pos_up.SetValue(float(st['adjust'][st['center']][1]))
+            except (TypeError, ValueError):
+                self.pos_up.SetValue(0.0)
+        finally:
+            self.pos_loading = False
+
+    def on_pos(self, reset):
+        """0.1.16: HUD の上下を settings の hud.position に書き、コクピットへその場で送る。リセット = 今の中心の上下を 0 に。"""
+        if self.pos_loading:
+            return
+        settings = self.model.settings(create=True)
+        if settings is None:
+            return
+        st = self._pos_state()
+        center = 'eye' if self.pos_center.GetSelection() <= 0 else 'low'
+        if center != st['center'] and not reset:
+            st['center'] = center                    # 中心を変えたら、その中心の上下を見せる (値は変えない)
+            settings['hud.position'] = st
+            self._pos_fill()
+        else:
+            up = 0.0 if reset else round(float(self.pos_up.GetValue()), 4)
+            st['adjust'][center][1] = up
+            st['center'] = center
+            if reset:
+                st['adjust'][center][0] = 0.0
+            settings['hud.position'] = st
+            if reset:
+                self._pos_fill()
+        self.frame.mark_dirty()
+        self.frame.send_setting_live('hud.position', settings['hud.position'], False)
+
+    def _ind_fill(self, select=None):
+        """0.1.15: 通知の段の一覧を作り直す。"""
+        self.ind_lst.DeleteAllItems()
+        for i, d in enumerate(indicator_list(self.model.data)):
+            btn, mode, sec = indicator_text(d)
+            n = self.ind_lst.InsertItem(i, str(i + 1) if i < IND_SLOTS else '(出ない)')
+            for col, val in ((1, str(d.get('label', ''))), (2, btn), (3, mode), (4, sec), (5, str(d.get('id', '')))):
+                self.ind_lst.SetItem(n, col, val)
+        if select is not None and 0 <= select < self.ind_lst.GetItemCount():
+            self.ind_lst.Select(select)
+            self.ind_lst.EnsureVisible(select)
+
+    def on_ind(self, what):
+        """0.1.15: 通知の段の 足す / 直す / 消す / 上へ / 下へ。settings の hud.indicators を書き換えて、コクピットへその場で送る。"""
+        settings = self.model.settings(create=True)
+        if settings is None:
+            return
+        raw = settings.get(IND_KEY)
+        lst = list(raw) if isinstance(raw, list) else []
+        i = self.ind_lst.GetFirstSelected()
+        sel = None
+        if what in ('edit', 'del', 'up', 'down') and not (0 <= i < len(lst)):
+            self.frame.set_status('一覧の行を選んでください')
+            return
+        if what in ('add', 'edit'):
+            dlg = IndicatorDialog(self, lst[i] if what == 'edit' and isinstance(lst[i], dict) else None)
+            try:
+                if dlg.ShowModal() != wx.ID_OK:
+                    return
+                d = dlg.get_value()
+            finally:
+                dlg.Destroy()
+            if what == 'add':
+                lst.append(d)
+                sel = len(lst) - 1
+            else:
+                lst[i] = d
+                sel = i
+        elif what == 'del':
+            del lst[i]
+            sel = min(i, len(lst) - 1)
+        elif what == 'up' and i > 0:
+            lst[i - 1], lst[i] = lst[i], lst[i - 1]
+            sel = i - 1
+        elif what == 'down' and i < len(lst) - 1:
+            lst[i + 1], lst[i] = lst[i], lst[i + 1]
+            sel = i + 1
+        else:
+            return
+        if lst:
+            settings[IND_KEY] = lst
+        else:
+            settings.pop(IND_KEY, None)
+        self._ind_fill(sel)
+        self.frame.mark_dirty()
+        self.frame.send_setting_live(IND_KEY, settings.get(IND_KEY), IND_KEY not in settings)
 
     def on_head_text(self, event, key):
         event.Skip()
@@ -2319,12 +2612,26 @@ class SettingsTab(wx.Panel):
         settings = self.model.settings(create=True)
         if settings is None:
             return
-        if row.chk.GetValue():
+        on = row.chk.GetValue()
+        if on and key in settings and _same_setting_value(settings[key], row.get_value()):
+            return      # 0.1.14: 値が変わっていない (読み込みのときの wx のイベントが後から届いたもの)。送らない (#159、コクピットが重くなる)
+        if not on and key not in settings:
+            return
+        if on:
             settings[key] = row.get_value()
         elif key in settings:
             del settings[key]
         self.frame.mark_dirty()
         self.frame.send_setting_live(key, settings.get(key), not row.chk.GetValue())   # 0.1.12: その場でコクピットへ
+
+
+def _same_setting_value(a, b):
+    """0.1.14: 設定の値が同じか。数は小数 4 桁の差まで同じとみなす (送るときに丸めるため、#159)。"""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b or a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return abs(float(a) - float(b)) < 5e-5
+    return a == b
 
 
 # ------------------------------------------------------------------------------
@@ -2396,26 +2703,36 @@ class PreviewPanel(wx.Panel):
             self.font_text = wx.Font(8, wx.FONTFAMILY_SWISS, wx.FONTSTYLE_NORMAL, wx.FONTWEIGHT_NORMAL)
             self.font_pad = make_pad_font(9)
         col = wx.Colour(235, 235, 235)
-        pieces = []
+        lines = [[]]                                   # 0.1.14: 改行 (本当の改行か、文字の \n) で行を分ける (3 行まで。コクピットと同じ)
         for kind, val in parts:
             if kind == 'g':
                 if self.font_pad is not None and val in GLYPH_CHARS:
-                    pieces.append((GLYPH_CHARS[val], self.font_pad))
+                    lines[-1].append((GLYPH_CHARS[val], self.font_pad))
                 else:
-                    pieces.append(('[{}]'.format(val), self.font_text))
+                    lines[-1].append(('[{}]'.format(val), self.font_text))
             else:
-                pieces.append((val, self.font_text))
-        sizes = []
-        for t, f in pieces:
-            gc.SetFont(f, col)
-            sizes.append(gc.GetTextExtent(t)[:2])
-        total = sum(sz[0] for sz in sizes)
-        height = max([sz[1] for sz in sizes] + [1])
-        x = mx - total / 2.0
-        for (t, f), (tw, th) in zip(pieces, sizes):
-            gc.SetFont(f, col)
-            gc.DrawText(t, x, my - th / 2.0)
-            x += tw
+                segs = str(val).replace('\\n', '\n').replace('\\N', '\n').split('\n')
+                for j, seg in enumerate(segs):
+                    if j > 0:
+                        lines.append([])
+                    if seg.strip():
+                        lines[-1].append((seg.strip() if len(segs) > 1 else seg, self.font_text))
+        lines = lines[:3]
+        measured = []
+        for pieces in lines:
+            sizes = []
+            for t, f in pieces:
+                gc.SetFont(f, col)
+                sizes.append(gc.GetTextExtent(t)[:2])
+            measured.append((pieces, sizes, max([sz[1] for sz in sizes] + [1])))
+        pitch = max(m[2] for m in measured) * 1.05
+        for k, (pieces, sizes, height) in enumerate(measured):
+            ly = my + (k - (len(measured) - 1) / 2.0) * pitch
+            x = mx - sum(sz[0] for sz in sizes) / 2.0
+            for (t, f), (tw, th) in zip(pieces, sizes):
+                gc.SetFont(f, col)
+                gc.DrawText(t, x, ly - th / 2.0)
+                x += tw
         gc.SetFont(self.font_text, col)
 
     def _draw(self, dc, w, h):
@@ -2651,6 +2968,83 @@ class GlyphPopup(wx.PopupTransientWindow):
 BIND_MODES = [('default', '既定のまま'), ('none', '出さない'), ('button', 'vJoy ボタン'), ('axis', 'vJoy 軸'),
               ('panel_left', '左パネルを実行'), ('panel_right', '右パネルを実行')]
 BIND_MODE_ZONE = ('zone', '区画ボタン (5 つの番号を決める)')
+
+
+class IndicatorDialog(wx.Dialog):
+    """0.1.15: 通知の段 1 つ (hud.indicators の 1 行) の編集。"""
+
+    def __init__(self, parent, d):
+        wx.Dialog.__init__(self, parent, title='HUD の通知の段')
+        d = d or {}
+        self.orig = d
+        v = wx.BoxSizer(wx.VERTICAL)
+        grid = wx.FlexGridSizer(5, 2, 6, 8)
+        self.txt_label = wx.TextCtrl(self, size=(220, -1), value=str(d.get('label', '')))
+        btns = d.get('buttons')
+        if isinstance(btns, int):
+            btns = [btns]
+        self.txt_btns = wx.TextCtrl(self, size=(220, -1), value=', '.join(str(b) for b in btns) if isinstance(btns, list) else '')
+        self.ch_mode = wx.Choice(self, choices=IND_MODE_TEXT)
+        self.ch_mode.SetSelection(IND_MODES.index(d.get('mode')) if d.get('mode') in IND_MODES else 0)
+        self.spin_sec = wx.SpinCtrlDouble(self, min=0.0, max=60.0, inc=0.5, initial=float(d.get('sec', IND_SEC_DEFAULT)) if _is_num(d.get('sec', IND_SEC_DEFAULT)) else IND_SEC_DEFAULT, size=(100, -1))
+        self.spin_sec.SetDigits(1)
+        self.txt_id = wx.TextCtrl(self, size=(220, -1), value=str(d.get('id', '')))
+        for title, ctrl in (('名前 (HUD に出す文字。英大文字・数字)', self.txt_label),
+                            ('見張る vJoy ボタン (カンマ区切り。空でもよい)', self.txt_btns),
+                            ('出し方', self.ch_mode),
+                            ('残す秒数 (pulse のとき)', self.spin_sec),
+                            ('id (空なら名前。パネルの hud で使う)', self.txt_id)):
+            grid.Add(wx.StaticText(self, label=title), 0, wx.ALIGN_CENTER_VERTICAL)
+            grid.Add(ctrl, 0)
+        v.Add(grid, 0, wx.ALL, 8)
+        v.Add(_gray(wx.StaticText(self, label='例: GEAR = ボタン 9、pulse 2 秒 / FLARE = 22、pulse 1 秒 / AUTO PILOT = 21、toggle')), 0, wx.LEFT | wx.RIGHT, 8)
+        v.Add(self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL), 0, wx.ALL | wx.ALIGN_RIGHT, 8)
+        self.SetSizerAndFit(v)
+        self.ch_mode.Bind(wx.EVT_CHOICE, lambda e: self.spin_sec.Enable(self.ch_mode.GetSelection() == 0))
+        self.spin_sec.Enable(self.ch_mode.GetSelection() == 0)
+        self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
+
+    def get_value(self):
+        """形を調べて dict を返す (元の行の知らないキーは残す)。悪ければ ValueError。"""
+        label = self.txt_label.GetValue().strip().upper()
+        if not label:
+            raise ValueError('名前を書いてください')
+        bad = sorted(set(c for c in label if c not in LABEL_OK_CHARS))
+        if bad:
+            raise ValueError('名前に HUD の文字で出せない字があります: {} (A-Z 0-9 空白 / . - + だけ)'.format(' '.join(bad)))
+        text = self.txt_btns.GetValue().replace('、', ',').strip()
+        btns = []
+        if text:
+            for t in text.split(','):
+                t = t.strip()
+                if not t:
+                    continue
+                if not t.isdigit() or not (1 <= int(t) <= 128):
+                    raise ValueError('ボタンは 1〜128 の整数をカンマで区切ってください ({})'.format(t))
+                btns.append(int(t))
+        d = collections.OrderedDict()
+        d['label'] = label
+        idv = self.txt_id.GetValue().strip()
+        if idv:
+            d['id'] = idv
+        if btns:
+            d['buttons'] = btns
+        mode = IND_MODES[max(0, self.ch_mode.GetSelection())]
+        d['mode'] = mode
+        if mode == 'pulse':
+            d['sec'] = round(float(self.spin_sec.GetValue()), 2)
+        for k, val in self.orig.items():
+            if k not in ('label', 'id', 'buttons', 'mode', 'sec'):
+                d[k] = val
+        return d
+
+    def on_ok(self, event):
+        try:
+            self.get_value()
+        except ValueError as e:
+            wx.MessageBox(str(e), '入力を直してください', wx.OK | wx.ICON_WARNING)
+            return
+        event.Skip()
 
 
 class BindingDialog(wx.Dialog):
@@ -3475,7 +3869,14 @@ class PanelTab(wx.Panel):
         self._set_tri(self.ch_hold, item.get('hold') if has else None)
         self._set_tri(self.ch_blocka, item.get('block_a') if has else None)
         self._set_tri(self.ch_latch, item.get('latch') if has else None)
-        self._set_choice(self.ch_hud, item.get('hud') if has else None, HUD_MARKS, 1)
+        self._hud_opts = hud_mark_options(self.model.data)          # 0.1.15: 通知の段の名前も
+        cur = item.get('hud') if has else None
+        if cur is not None and cur not in self._hud_opts and str(cur).strip().upper() in self._hud_opts:
+            cur = str(cur).strip().upper()
+        if cur is not None and cur not in self._hud_opts:
+            self._hud_opts.append(cur)                                  # 知らない値もそのまま残す
+        self.ch_hud.SetItems(['(なし)'] + [str(o) for o in self._hud_opts])
+        self._set_choice(self.ch_hud, cur, self._hud_opts, 1)
         self.box_slot.Layout()
 
     def _load_glyph_choice(self, value):
@@ -3627,10 +4028,11 @@ class PanelTab(wx.Panel):
         elif i < 2 + len(GLYPH_NAMES):
             item['glyph'] = GLYPH_NAMES[i - 2]      # 「(不明)」の行 (それより後ろ) のときは、書いてある値をそのまま残す
         i = self.ch_hud.GetSelection()
-        if i <= 0:
+        opts = getattr(self, '_hud_opts', None) or list(HUD_MARKS)
+        if i <= 0 or i - 1 >= len(opts):
             item.pop('hud', None)
         else:
-            item['hud'] = HUD_MARKS[i - 1]
+            item['hud'] = opts[i - 1]
         if kind == KIND_ITEM:
             self._write_args(item)
             self._write_double(item)                        # 0.1.7
